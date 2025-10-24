@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Stochastic Stock Forecaster</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: sans-serif; max-width: 900px; margin: 0 auto; padding: 20px; }
+        .form-group { margin: 10px 0; }
+        label { display: inline-block; width: 150px; }
+        input, select { padding: 5px; width: 200px; }
+        button { padding: 8px 16px; margin-top: 10px; }
+        .result { margin-top: 20px; }
+        .error { color: red; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+    <h1>📈 Stochastic Stock Forecaster</h1>
+    <p><em>Professional-grade probabilistic forecasting</em></p>
+
+    <div class="form-group">
+        <label for="ticker">Ticker:</label>
+        <input type="text" id="ticker" value="NVDA" />
+    </div>
+    <div class="form-group">
+        <label for="days">Days (1–30):</label>
+        <input type="number" id="days" min="1" max="30" value="5" />
+    </div>
+    <div class="form-group">
+        <label for="model">Model:</label>
+        <select id="model">
+            <option>Heston</option>
+            <option>SABR</option>
+            <option selected>GBM (Baseline)</option>
+            <option>Double Exp Jump-Diffusion</option>
+            <option>Regime-Switching Heston</option>
+        </select>
+    </div>
+    <div class="form-group">
+        <label for="target">Target Price:</label>
+        <input type="number" id="target" step="0.01" placeholder="e.g. 130" />
+    </div>
+    <div class="form-group">
+        <label for="window">Window (days):</label>
+        <input type="number" id="window" min="30" max="180" value="60" />
+    </div>
+    <button onclick="runForecast()">🚀 Run Forecast</button>
+    <div id="status"></div>
+    <div id="result" class="result hidden"></div>
+    <canvas id="distChart" height="200"></canvas>
+    <canvas id="pathChart" height="200"></canvas>
+
+    <script>
+        async function runForecast() {
+            const ticker = document.getElementById('ticker').value.trim().toUpperCase();
+            const days = parseInt(document.getElementById('days').value);
+            const model = document.getElementById('model').value;
+            const target = document.getElementById('target').value;
+            const window = parseInt(document.getElementById('window').value);
+
+            if (!ticker) { alert('Enter ticker'); return; }
+            if (days < 1 || days > 30) { alert('Days must be 1–30'); return; }
+
+            const payload = { ticker, days, model, window_size: window };
+            if (target) payload.target_price = parseFloat(target);
+
+            document.getElementById('status').textContent = 'Running...';
+            document.getElementById('result').classList.add('hidden');
+
+            try {
+                const res = await fetch('/forecast', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+
+                if (!data.success) {
+                    document.getElementById('status').innerHTML = `<span class="error">Error: ${data.error}</span>`;
+                    return;
+                }
+
+                document.getElementById('status').textContent = '';
+                let html = `<h3>${data.ticker} — $${data.current_price.toFixed(2)}</h3>`;
+                html += `<p><strong>${data.forecast_days}-day outlook (${data.model})</strong></p>`;
+                html += `<p>Expected return: <strong>${data.expected_return_pct.toFixed(2)}%</strong></p>`;
+
+                if (data.target_result) {
+                    const t = data.target_result;
+                    html += `<p>🎯 P(price ≥ $${t.target_price}) = ${(t.prob * 100).toFixed(1)}% [${(t.ci[0]*100).toFixed(1)}–${(t.ci[1]*100).toFixed(1)}%]</p>`;
+                }
+
+                // Probabilities
+                const p = data.probabilities;
+                html += `<p>📈 +0–5%: ${(p.up_0_5.prob * 100).toFixed(0)}% | +5–10%: ${(p.up_5_10.prob * 100).toFixed(0)}%</p>`;
+                html += `<p>📉 -0–5%: ${(p.down_0_5.prob * 100).toFixed(0)}% | -5–10%: ${(p.down_5_10.prob * 100).toFixed(0)}%</p>`;
+                html += `<p>⚠️ Extreme (>±10%): ${(p.extreme.prob * 100).toFixed(0)}%</p>`;
+
+                if (data.backtest) {
+                    const b = data.backtest;
+                    html += `<h4>📊 Backtest (last 6mo)</h4>`;
+                    html += `<p>Actual: $${b.actual_price.toFixed(2)} | Model: $${b.predicted_median.toFixed(2)} | GBM: $${b.gbm_predicted_median.toFixed(2)}</p>`;
+                    html += `<p>MAPE: Model ${b.mape_model.toFixed(2)}% vs GBM ${b.mape_gbm.toFixed(2)}%</p>`;
+                }
+
+                document.getElementById('result').innerHTML = html;
+                document.getElementById('result').classList.remove('hidden');
+
+                // Distribution chart
+                const ctx1 = document.getElementById('distChart').getContext('2d');
+                new Chart(ctx1, {
+                    type: 'bar',
+                    data: {
+                        labels: data.future_prices.map((_, i) => i),
+                        datasets: [{
+                            label: 'Future Price Distribution',
+                            data: data.future_prices,
+                            borderColor: 'steelblue',
+                            backgroundColor: 'rgba(70,130,180,0.3)',
+                            borderWidth: 1
+                        }]
+                    },
+                    options: { responsive: true, plugins: { legend: { display: false } } }
+                });
+
+                // Paths chart
+                const daysHist = Array.from({length: 7}, (_, i) => i - 6);
+                const last7 = Array(7).fill(data.current_price); // placeholder
+                const daysFut = Array.from({length: data.forecast_days}, (_, i) => i + 1);
+
+                const ctx2 = document.getElementById('pathChart').getContext('2d');
+                new Chart(ctx2, {
+                    type: 'line',
+                    data: {
+                        labels: [...daysHist, ...daysFut],
+                        datasets: [
+                            { label: 'Last 7d', data: [...last7, null], borderColor: 'black', borderWidth: 2 },
+                            { label: '+5–10%', data: [null, null, null, null, null, null, null, ...data.scenario_paths.up_5_10.slice(1)], borderColor: 'green', borderDash: [5,5] },
+                            { label: '+0–5%', data: [null, null, null, null, null, null, null, ...data.scenario_paths.up_0_5.slice(1)], borderColor: 'blue', borderDash: [5,5] },
+                            { label: '-5–0%', data: [null, null, null, null, null, null, null, ...data.scenario_paths.down_0_5.slice(1)], borderColor: 'orange', borderDash: [5,5] },
+                            { label: '-10–-5%', data: [null, null, null, null, null, null, null, ...data.scenario_paths.down_5_10.slice(1)], borderColor: 'red', borderDash: [5,5] }
+                        ]
+                    },
+                    options: { responsive: true }
+                });
+
+            } catch (e) {
+                document.getElementById('status').innerHTML = `<span class="error">Network error: ${e.message}</span>`;
+            }
+        }
+    </script>
+</body>
+</html>
