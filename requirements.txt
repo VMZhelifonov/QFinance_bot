@@ -3,6 +3,6 @@ uvicorn[standard]==0.30.6
 yfinance==0.2.38
 numpy==1.26.4
 pandas==2.2.2
-scipy==1.13.1
+scipy
 jinja2==3.1.4
 python-multipart==0.0.9
